@@ -130,9 +130,10 @@ With `--json`, stdout holds exactly one JSON document on one line, and stderr is
 
 - `range` is half-open. It includes `from` and excludes `to`.
 - The first section is always `totals`, with `groupBy` equal to `null` and at most one row.
-- `sampling` is `exact` when every row has `sampleInterval` 1, `sampled` otherwise, and `none` when the API returned no rows.
+- `sampling` is `exact` when every page view in the range was recorded, `sampled` when any part of the range is an estimate, and `none` when the API returned no rows.
 - `sampleInterval` is the number of page views that each recorded event stands for. It is `null` on a row that `flarestat views` or `flarestat page` filled in because the API returned nothing for it.
-- In `flarestat views` and `flarestat page`, a day or week with no rows has `views` and `visits` equal to 0 when the data is exact, and `null` when it is sampled. `null` means unknown: the sample can miss a day or week that had traffic. The table prints `unknown`.
+- In `flarestat views` and `flarestat page`, a day or week with no rows has `views` and `visits` equal to 0 when its data is exact, and `null` when it is sampled. `null` means unknown: the sample can miss a day or week that had traffic. The table prints `unknown`.
+- In a `sampled` section, a day with `sampleInterval` 1 is exact. Any other row can still miss views from the sampled part of the range.
 - `warnings` holds zero or more of `sampled`, `coarse_sample`, and `no_rows`.
 
 A failure looks like this:
@@ -163,10 +164,10 @@ A failure looks like this:
 ## Limits
 
 - Cloudflare keeps 184 days of history. A range that starts earlier fails with exit 4 before `flarestat` sends a request.
-- Most numbers are estimates. Cloudflare records every page view for about the last week and a sample of about 1 in 10 before that. The server picks the sample rate for each query, so the same days can come back exact in a narrow range and sampled in a wide one.
+- Most numbers are estimates. Cloudflare records every page view for about the last week and a sample of about 1 in 10 before that. The server picks the sample rate for each request, so `flarestat` asks for the days since midnight UTC 7 days ago on their own when a range starts more than 8 days ago. Those days stay exact, and the older ones are estimates.
 - A coarse sample can return no rows for a range that has traffic. `flarestat` then prints the `no_rows` warning, not zero.
 - `flarestat page` matches the path exactly. `/blog/hello-world` and `/blog/hello-world/` are different paths. Run `flarestat top paths` to see the recorded paths.
-- Cloudflare answers at most 93 days per request. `flarestat` splits a longer range into requests of 93 days or fewer and merges the results.
+- Cloudflare answers at most 93 days per request. `flarestat` splits a longer range into requests of 93 days or fewer, plus one for the recent days, and merges the results.
 - Each grouped section returns at most 10000 groups per 93 days. A dimension with more groups is cut off.
 
 ## Use with a coding agent

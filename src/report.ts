@@ -1,14 +1,5 @@
 // Each command is one base query plus a list of sections. A new command is a row here, not new query code.
-import {
-	ALL_ROWS,
-	type Dimension,
-	type Range,
-	type Report,
-	type Row,
-	type Section,
-	type SectionResult,
-	type UnknownRow,
-} from "./query.ts";
+import { ALL_ROWS, type Dimension, type Range, type Report, type Row, type Section, type UnknownRow } from "./query.ts";
 
 // The dimensions that `flarestat top` accepts, by the plural word a person types.
 export const TOP_DIMENSIONS = {
@@ -78,37 +69,38 @@ const DAY_MS = 86_400_000;
 const dayKey = (time: number) => new Date(time).toISOString().slice(0, 10);
 
 // One row for every UTC day the range touches. The API omits days with no events. Exact data makes an omitted day
-// a real 0. A sample can miss a day that had traffic, so there it is unknown.
-export function fillDays({ rows, sampling }: SectionResult, range: Range): (Row | UnknownRow)[] {
+// a real 0. A sample can miss a day that had traffic, so before exactSince it is unknown.
+export function fillDays(rows: (Row | UnknownRow)[], range: Range, exactSince: Date | null): (Row | UnknownRow)[] {
 	const byDay = new Map(rows.map((row) => [row.key, row]));
-	const counts = sampling === "exact" ? { views: 0, visits: 0 } : { views: null, visits: null };
 	const filled: (Row | UnknownRow)[] = [];
 	const last = Math.floor((range.to.getTime() - 1) / DAY_MS) * DAY_MS;
 	for (let day = Math.floor(range.from.getTime() / DAY_MS) * DAY_MS; day <= last; day += DAY_MS) {
 		const key = dayKey(day);
+		const exact = exactSince !== null && day + DAY_MS > exactSince.getTime();
+		const counts = exact ? { views: 0, visits: 0 } : { views: null, visits: null };
 		filled.push(byDay.get(key) ?? { key, ...counts, sampleInterval: null });
 	}
 	return filled;
 }
 
 // Groups filled days into weeks that start on Monday in UTC, keyed by the Monday's date. The interval is total
-// views over the recorded events, the same rule that merges chunks.
+// views over the recorded events, the same rule that merges chunks. A week that adds up to 0 with a day unknown is unknown.
 export function toWeeks(days: (Row | UnknownRow)[]): (Row | UnknownRow)[] {
-	const weeks = new Map<string, { views: number; visits: number; recorded: number; known: boolean }>();
+	const weeks = new Map<string, { views: number; visits: number; recorded: number; partial: boolean }>();
 	for (const day of days) {
 		const time = Date.parse(`${day.key}T00:00:00.000Z`);
 		const monday = dayKey(time - ((new Date(time).getUTCDay() + 6) % 7) * DAY_MS);
-		const week = weeks.get(monday) ?? { views: 0, visits: 0, recorded: 0, known: false };
-		week.known ||= day.views !== null;
+		const week = weeks.get(monday) ?? { views: 0, visits: 0, recorded: 0, partial: false };
+		week.partial ||= day.views === null;
 		week.views += day.views ?? 0;
 		week.visits += day.visits ?? 0;
 		week.recorded += day.sampleInterval === null ? 0 : day.views / day.sampleInterval;
 		weeks.set(monday, week);
 	}
-	return [...weeks].map(([key, { views, visits, recorded, known }]) =>
-		known
-			? { key, views, visits, sampleInterval: recorded === 0 ? null : views / recorded }
-			: { key, views: null, visits: null, sampleInterval: null },
+	return [...weeks].map(([key, { views, visits, recorded, partial }]) =>
+		partial && views === 0
+			? { key, views: null, visits: null, sampleInterval: null }
+			: { key, views, visits, sampleInterval: recorded === 0 ? null : views / recorded },
 	);
 }
 
@@ -116,7 +108,7 @@ export function toWeeks(days: (Row | UnknownRow)[]): (Row | UnknownRow)[] {
 export function byPeriod(report: Report, by: Period): Report {
 	const sections = report.sections.map((section) => {
 		if (section.groupBy !== "date") return section;
-		const days = fillDays(section, report.query.range);
+		const days = fillDays(section.rows, report.query.range, report.exactSince);
 		return { ...section, rows: by === "day" ? days : toWeeks(days) };
 	});
 	return { ...report, sections };

@@ -6,8 +6,8 @@ import { parseEnv } from "node:util";
 import {
 	alias,
 	compile,
+	exactSince,
 	isFailure,
-	mergeChunks,
 	splitRange,
 	toSectionResults,
 	warningsFor,
@@ -66,8 +66,8 @@ export async function run(query: Query, config: Config, fetchImpl: typeof fetch 
 		if (isFailure(rows)) return rows;
 		results.push(rows);
 	}
-	const sections = toSectionResults(query.sections, mergeChunks(results, query.sections));
-	return { query, sections, warnings: warningsFor(sections) };
+	const sections = toSectionResults(query.sections, results);
+	return { query, sections, warnings: warningsFor(sections, results), exactSince: exactSince(chunks, results) };
 }
 
 async function send(

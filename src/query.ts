@@ -17,10 +17,16 @@ export const MAX_AGE_DAYS = 184;
 // With more than one chunk, a grouped section asks for every row so the merge can rank across chunks.
 export const ALL_ROWS = 10_000;
 export const DEFAULT_DAYS = 7;
+// Cloudflare answers exactly when a request starts within about the last 8 days, and samples the whole request when it
+// starts earlier. Midnight UTC 7 days ago is at most 8 days old, and it cuts no day in half.
+const RECENT_DAYS = 7;
+const EXACT_DAYS = 8;
 const DAY_MS = 86_400_000;
 
 // Half-open [from, to) in UTC. Only parseRange returns a Range. Only splitRange returns a Chunk.
-export type Range = { readonly from: Date; readonly to: Date } & { readonly __brand: "Range" };
+export type Range = { readonly from: Date; readonly to: Date; readonly recentFrom: Date } & {
+	readonly __brand: "Range";
+};
 export type Chunk = { readonly from: Date; readonly to: Date } & { readonly __brand: "Chunk" };
 
 export type Section = { name: string; groupBy: Dimension | null; limit: number };
@@ -38,7 +44,8 @@ export type UnknownRow = { key: string; views: null; visits: null; sampleInterva
 export type Sampling = "exact" | "sampled" | "none";
 export type SectionResult = { name: string; groupBy: Dimension | null; sampling: Sampling; rows: (Row | UnknownRow)[] };
 export type Warning = { code: "sampled" | "coarse_sample" | "no_rows"; message: string };
-export type Report = { query: Query; sections: SectionResult[]; warnings: Warning[] };
+// Days from exactSince on are exact, so a day with no rows there had no traffic. Null when the newest chunk is sampled.
+export type Report = { query: Query; sections: SectionResult[]; warnings: Warning[]; exactSince: Date | null };
 
 export type Failure = {
 	code: "usage" | "auth" | "range_unreachable" | "api" | "network";
@@ -97,15 +104,23 @@ export function parseRange(input: RangeInput, now: Date): Range | Failure {
 			hint: `Use a --from on or after ${firstFullDay.toISOString().slice(0, 10)}.`,
 		};
 	}
-	return { from, to } as Range;
+	const midnight = Math.floor(now.getTime() / DAY_MS) * DAY_MS;
+	// A range inside the exact window is one request, which is exact as it is.
+	const inside = from.getTime() >= now.getTime() - EXACT_DAYS * DAY_MS;
+	const recentFrom = inside ? from : new Date(midnight - RECENT_DAYS * DAY_MS);
+	return { from, to, recentFrom } as Range;
 }
 
-// Consecutive chunks of at most MAX_CHUNK_DAYS that cover the range with no gap and no overlap.
+// Consecutive chunks of at most MAX_CHUNK_DAYS that cover the range with no gap and no overlap. The recent days get a
+// chunk of their own, so an older start does not turn them into estimates.
 export function splitRange(range: Range): Chunk[] {
 	const chunks: Chunk[] = [];
-	for (let from = range.from.getTime(); from < range.to.getTime(); from += MAX_CHUNK_DAYS * DAY_MS) {
-		const to = Math.min(from + MAX_CHUNK_DAYS * DAY_MS, range.to.getTime());
+	const recent = range.recentFrom.getTime();
+	let from = range.from.getTime();
+	while (from < range.to.getTime()) {
+		const to = Math.min(from + MAX_CHUNK_DAYS * DAY_MS, range.to.getTime(), from < recent ? recent : Infinity);
 		chunks.push({ from: new Date(from), to: new Date(to) } as Chunk);
+		from = to;
 	}
 	return chunks;
 }
@@ -180,21 +195,31 @@ function samplingOf(rows: Row[]): Sampling {
 	return rows.every((row) => row.sampleInterval === 1) ? "exact" : "sampled";
 }
 
-export function toSectionResults(sections: Section[], rows: Row[][]): SectionResult[] {
+// A chunk with no rows is unknown, so a section is exact only when every chunk answered.
+export function toSectionResults(sections: Section[], results: Row[][][]): SectionResult[] {
+	const merged = mergeChunks(results, sections);
 	return sections.map((section, i) => {
-		const sectionRows = rows[i] ?? [];
-		return { name: section.name, groupBy: section.groupBy, sampling: samplingOf(sectionRows), rows: sectionRows };
+		const rows = merged[i] ?? [];
+		const missing = rows.length > 0 && results.some((chunk) => (chunk[i] ?? []).length === 0);
+		return { name: section.name, groupBy: section.groupBy, sampling: missing ? "sampled" : samplingOf(rows), rows };
 	});
+}
+
+// The start of the newest chunks that answered exactly.
+export function exactSince(chunks: Chunk[], results: Row[][][]): Date | null {
+	const sampled = results.findLastIndex((chunk) => samplingOf(chunk.flat()) !== "exact");
+	return chunks[sampled + 1]?.from ?? null;
 }
 
 const COARSE_INTERVAL = 100;
 
-export function warningsFor(results: SectionResult[]): Warning[] {
+// The coarsest interval comes from the chunks, because merging with exact days averages it away.
+export function warningsFor(results: SectionResult[], chunks: Row[][][]): Warning[] {
 	const warnings: Warning[] = [];
 	if (results.some((result) => result.sampling === "sampled")) {
 		warnings.push({ code: "sampled", message: "Numbers are estimates from a sample of recorded page views." });
 	}
-	const coarsest = Math.max(0, ...results.flatMap((result) => result.rows.map((row) => row.sampleInterval ?? 0)));
+	const coarsest = Math.max(0, ...chunks.flat(2).map((row) => row.sampleInterval ?? 0));
 	if (coarsest >= COARSE_INTERVAL) {
 		warnings.push({
 			code: "coarse_sample",

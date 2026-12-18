@@ -12,7 +12,8 @@ const instant = (date: Date) => date.toISOString().replace(".000Z", "Z");
 function samplingWords(section: SectionResult): string {
 	if (section.sampling === "none") return "no rows returned";
 	if (section.sampling === "exact") return "exact, every page view recorded";
-	return `sampled, about 1 in ${Math.round(recordedInterval(section.rows))} page views recorded`;
+	const interval = Math.round(recordedInterval(section.rows));
+	return interval === 1 ? "partly sampled" : `sampled, about 1 in ${interval} page views recorded`;
 }
 
 // The interval of the section as a whole: total views over the number of recorded events.
