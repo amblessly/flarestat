@@ -100,9 +100,11 @@ const row = (views: number, sampleInterval: number, key?: string) =>
 		: { count: views, sum: { visits: 0 }, avg: { sampleInterval }, dimensions: { key } };
 
 for (const [days, requests] of [
-	[93, 1],
-	[94, 2],
-	[184, 2],
+	[8, 1],
+	[9, 2],
+	[100, 2],
+	[101, 3],
+	[184, 3],
 ] as const) {
 	test(`a range of ${days} days sends ${requests} request(s) that cover it with no gap and no overlap`, async () => {
 		const range = rangeOf(parseRange({ from: daysBefore(days) }, NOW));
@@ -149,8 +151,46 @@ test("two chunk answers of 1300 views at 12.745 and 210 at 10 merge to 1510 view
 	assert.equal(result.sections[0]!.sampling, "sampled");
 });
 
+test("a range that starts before the exact window asks for the days since midnight UTC 7 days ago on their own", async () => {
+	const range = rangeOf(parseRange({ from: daysBefore(14) }, NOW));
+	const { fetchImpl, calls } = fake();
+	report(await run({ range, site: null, path: null, bots: false, sections: [TOTALS] }, CONFIG, fetchImpl));
+	assert.equal(calls[1]!.filter.datetime_geq, "2026-12-05T00:00:00.000Z");
+});
+
+test("a range that ends before the recent days is one request", async () => {
+	const range = rangeOf(parseRange({ from: "2026-11-01", to: "2026-11-30" }, NOW));
+	const { fetchImpl, calls } = fake();
+	report(await run({ range, site: null, path: null, bots: false, sections: [TOTALS] }, CONFIG, fetchImpl));
+	assert.equal(calls.length, 1);
+});
+
+test("exact recent days do not make the total exact when the older days returned no rows", async () => {
+	const range = rangeOf(parseRange({ from: daysBefore(14) }, NOW));
+	const { fetchImpl } = fake([[[]], [[row(50, 1)]]]);
+	const result = report(
+		await run({ range, site: null, path: null, bots: false, sections: [TOTALS] }, CONFIG, fetchImpl),
+	);
+	assert.equal(result.sections[0]!.rows[0]!.views, 50);
+	assert.equal(result.sections[0]!.sampling, "sampled");
+	assert.deepEqual(
+		result.warnings.map((w) => w.code),
+		["sampled"],
+	);
+});
+
+test("exact recent days do not hide a coarse sample in the older days", async () => {
+	const range = rangeOf(parseRange({ from: daysBefore(14) }, NOW));
+	const { fetchImpl } = fake([[[row(900, 225)]], [[row(50, 1)]]]);
+	const result = report(
+		await run({ range, site: null, path: null, bots: false, sections: [TOTALS] }, CONFIG, fetchImpl),
+	);
+	const coarse = result.warnings.find((w) => w.code === "coarse_sample");
+	assert.match(coarse?.message ?? "", /1 in 225/);
+});
+
 test("grouped rows merge by key, rank again, and keep the section limit", async () => {
-	const range = rangeOf(parseRange({ from: daysBefore(121) }, NOW));
+	const range = rangeOf(parseRange({ from: daysBefore(100) }, NOW));
 	const paths: Section = { name: "paths", groupBy: "path", limit: 2 };
 	const { fetchImpl } = fake([
 		[[row(90, 1)], [row(50, 1, "/a"), row(40, 1, "/b")]],
